@@ -13,7 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .config import settings
-from .database import connect_db, close_db, ensure_indexes, client
+from . import database
+from .database import connect_db, close_db, ensure_indexes
 from .logging_config import setup_logging
 from .model_loader import load_model, get_model_info, model_status
 from .routers import auth, images, llm, patients, predictions
@@ -122,7 +123,7 @@ async def live():
 async def ready():
     checks: dict = {}
     try:
-        await client.admin.command("ping")
+        await database.client.admin.command("ping")
         checks["db"] = "ok"
     except Exception as exc:
         checks["db"] = f"fail: {exc.__class__.__name__}"
