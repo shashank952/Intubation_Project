@@ -39,11 +39,23 @@ def test_mouth_opening_snaps_to_half_finger():
     assert features["Mouth_Opening_Fingers"] == 2.5
 
 
-def test_jaw_movement_reduced_becomes_one():
+def test_jaw_movement_adequate_and_inadequate():
+    inadequate, _ = to_model_features(make(jaw_movement="Inadequate"))
+    adequate, _ = to_model_features(make(jaw_movement="Adequate"))
+    assert inadequate["Jaw_Movement_Inadequate"] == 1
+    assert adequate["Jaw_Movement_Inadequate"] == 0
+
+
+def test_jaw_movement_legacy_mobile_values_still_map():
     reduced, _ = to_model_features(make(jaw_movement="Reduced"))
     normal, _ = to_model_features(make(jaw_movement="Normal"))
     assert reduced["Jaw_Movement_Inadequate"] == 1
     assert normal["Jaw_Movement_Inadequate"] == 0
+
+
+def test_explicit_fingers_take_precedence_over_millimetres():
+    features, _ = to_model_features(make(mouth_opening_fingers=2, mouth_opening=45))
+    assert features["Mouth_Opening_Fingers"] == 2.0
 
 
 @pytest.mark.parametrize(

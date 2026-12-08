@@ -1,9 +1,11 @@
 from fastapi import APIRouter, HTTPException, Depends, File, Form, UploadFile
 from pathlib import Path
 from typing import List, Optional
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 import asyncio
+import hashlib
+import json
 import time
 import torch
 import pandas as pd
@@ -18,7 +20,7 @@ from ..schemas import PredictionInput, PredictionOut, LLMReportOut
 from ..config import settings
 from ..model_loader import predict_tabular
 from .. import real_model, image_analysis
-from ..real_model_input import to_model_features
+from ..real_model_input import MM_PER_FINGER, to_model_features
 from ..llm_assistant import generate_reports
 from backend.data.preprocessing import CATEGORICAL_COLS, NUMERICAL_COLS
 
@@ -29,6 +31,11 @@ _scaler = None
 _PRED_WINDOW_SECONDS = 60
 _MAX_PREDS_PER_WINDOW = 10
 _pred_timestamps: dict = defaultdict(list)
+
+# An identical assessment re-submitted within this window (double-click, network
+# retry, or a pre-filled form resubmitted unchanged) returns the existing record
+# instead of inserting a duplicate row.
+_DEDUPE_WINDOW_SECONDS = 60
 
 _MAX_IMAGE_BYTES = 8 * 1024 * 1024
 _ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/jpg", "image/png"}
@@ -59,11 +66,14 @@ def _get_scaler():
 
 
 def _prepare_input(data: PredictionInput):
+    mouth_mm = data.mouth_opening
+    if data.mouth_opening_fingers is not None:
+        mouth_mm = data.mouth_opening_fingers * MM_PER_FINGER
     df = pd.DataFrame([{
         "Age": data.age,
         "BMI": data.bmi,
         "Neck_Circumference_cm": data.neck_circumference,
-        "Mouth_Opening_mm": data.mouth_opening,
+        "Mouth_Opening_mm": mouth_mm,
         "Thyromental_Distance_TMD_cm": data.tmd,
         "Sternomental_Distance_SMD_cm": data.smd,
         "Neck_Movement_Degrees": data.neck_movement,
@@ -120,8 +130,8 @@ def _prepare_input(data: PredictionInput):
     cat_values["Chest_Size"] = chest_map.get(chest_raw, 0)
     neck_struct_raw = str(getattr(data, "neck_structure", "normal")).lower()
     cat_values["Neck_Structure"] = 2 if neck_struct_raw == "abnormal" else 1
-    jaw_raw = str(getattr(data, "jaw_movement", "normal")).lower()
-    jaw_map = {"normal": 0, "reduced": 1}
+    jaw_raw = str(getattr(data, "jaw_movement", "adequate")).lower()
+    jaw_map = {"adequate": 0, "inadequate": 1, "normal": 0, "reduced": 1}
     cat_values["Jaw_Movement"] = jaw_map.get(jaw_raw, 0)
     tissue_raw = str(getattr(data, "tissue_flexibility", "normal")).lower()
     cat_values["Tissue_Flexibility"] = 1 if tissue_raw == "reduced" else 0
@@ -130,6 +140,41 @@ def _prepare_input(data: PredictionInput):
         val = cat_values.get(col, 0)
         categorical.append(torch.tensor([val], dtype=torch.long))
     return numerical, categorical
+
+
+def _input_fingerprint(data: PredictionInput) -> str:
+    blob = json.dumps(data.model_dump(), sort_keys=True, default=str, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _existing_response(doc: dict, report: Optional[dict]) -> dict:
+    prediction = {**doc, "id": str(doc["_id"])}
+    prediction.pop("_id", None)
+    prediction.pop("input_hash", None)
+    report = report or {}
+    has_image = doc.get("ndms_score") is not None or doc.get("image_contribution") is not None
+    return {
+        "prediction": prediction,
+        "clinical_summary": report.get("summary", ""),
+        "recommendations": report.get("recommendations", ""),
+        "report_sources": {
+            "summary": report.get("summary_source"),
+            "recommendations": report.get("recommendations_source"),
+        },
+        "model_used": doc.get("model_used", settings.prediction_model),
+        "imputed_features": doc.get("imputed_features", []),
+        "image": (
+            {
+                "ndms_score": doc.get("ndms_score"),
+                "ndms_confidence": doc.get("ndms_confidence"),
+                "image_contribution": doc.get("image_contribution"),
+                "image_views_used": doc.get("image_views_used") or [],
+            }
+            if has_image
+            else None
+        ),
+        "deduplicated": True,
+    }
 
 
 async def _predict_core(
@@ -142,6 +187,25 @@ async def _predict_core(
     patient = await db.patients.find_one({"patient_id": data.patient_id, **_owner_query(user)})
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
+
+    now = datetime.now(timezone.utc)
+    input_hash = _input_fingerprint(data)
+    if image_results is None:
+        recent = await db.predictions.find_one(
+            {
+                "owner_id": user["sub"],
+                "patient_id": data.patient_id,
+                "input_hash": input_hash,
+                "created_at": {"$gte": now - timedelta(seconds=_DEDUPE_WINDOW_SECONDS)},
+            },
+            sort=[("created_at", -1)],
+        )
+        if recent:
+            report = await db.llm_reports.find_one(
+                {"prediction_id": str(recent["_id"])}, {"_id": 0}
+            )
+            if report:
+                return _existing_response(recent, report)
 
     imputed_features: list[str] = []
     if settings.prediction_model == "real":
@@ -183,9 +247,10 @@ async def _predict_core(
         "base_risk_score": base_risk,
         "model_version": result.get("model_version"),
         "model_used": settings.prediction_model,
+        "input_hash": input_hash,
         "imputed_features": imputed_features,
         **image_fields,
-        "created_at": datetime.now(timezone.utc),
+        "created_at": now,
     }
     insert_result = await db.predictions.insert_one(pred_doc)
     pred_doc["id"] = str(insert_result.inserted_id)

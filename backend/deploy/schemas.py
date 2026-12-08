@@ -101,6 +101,10 @@ class PredictionInput(BaseModel):
     tmd: float = Field(ge=3, le=12)
     neck_circumference: float = Field(ge=20, le=60)
     mouth_opening: Optional[float] = Field(default=40.0, ge=0, le=100)
+    # Mouth opening is collected in "fingers" (3 / 2 / 1) per the source
+    # laryngoscopy workbook. Millimetres stay for the synthetic model and for
+    # the mobile app; when fingers are supplied they take precedence.
+    mouth_opening_fingers: Optional[float] = Field(default=None, ge=0, le=5)
     smd: Optional[float] = Field(default=14.0, ge=0, le=40)
     neck_movement: Optional[float] = Field(default=85.0, ge=0, le=180)
     previous_airway_records: Optional[str] = "No"
@@ -120,7 +124,7 @@ class PredictionInput(BaseModel):
     chest_size: Optional[str] = "Medium"
     neck_structure: Optional[str] = "Normal"
     tmd_category: Optional[str] = "Normal"
-    jaw_movement: Optional[str] = "Normal"
+    jaw_movement: Optional[str] = "Adequate"
     neck_movement_category: Optional[str] = "Normal"
     tissue_flexibility: Optional[str] = "Normal"
 

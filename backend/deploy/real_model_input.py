@@ -35,6 +35,16 @@ def _fingers_from_mm(millimetres: Optional[float]) -> Optional[float]:
     return max(1.0, min(5.0, snapped))
 
 
+def _mouth_fingers(data: PredictionInput) -> Optional[float]:
+    if data.mouth_opening_fingers is not None:
+        return max(0.0, min(5.0, float(data.mouth_opening_fingers)))
+    return _fingers_from_mm(data.mouth_opening)
+
+
+def _jaw_inadequate(value: Optional[str]) -> int:
+    return 1 if (value or "").strip().lower() in {"inadequate", "reduced"} else 0
+
+
 def _teeth_flag(value: Optional[str]) -> Optional[int]:
     if not value:
         return None
@@ -68,7 +78,7 @@ def to_model_features(data: PredictionInput) -> tuple[dict, list[str]]:
             float(data.chest_size_cm) if data.chest_size_cm is not None else None,
         ),
         "Mouth_Opening_Fingers": put(
-            "Mouth_Opening_Fingers", _fingers_from_mm(data.mouth_opening)
+            "Mouth_Opening_Fingers", _mouth_fingers(data)
         ),
         "Mallampati_Score": put(
             "Mallampati_Score",
@@ -80,8 +90,7 @@ def to_model_features(data: PredictionInput) -> tuple[dict, list[str]]:
         "TMD_cm": put("TMD_cm", float(data.tmd)),
         "SMD_cm": put("SMD_cm", float(data.smd) if data.smd is not None else None),
         "Jaw_Movement_Inadequate": put(
-            "Jaw_Movement_Inadequate",
-            1 if (data.jaw_movement or "").strip().lower() == "reduced" else 0,
+            "Jaw_Movement_Inadequate", _jaw_inadequate(data.jaw_movement)
         ),
         "Teeth_Abnormal": put("Teeth_Abnormal", _teeth_flag(data.teeth)),
     }

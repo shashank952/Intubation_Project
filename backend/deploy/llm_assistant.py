@@ -151,6 +151,7 @@ PATIENT_PROFILE_LABELS = {
     "neck_circumference": "Neck Circumference (cm)",
     "neck_circ": "Neck Circumference (cm)",
     "mouth_opening": "Mouth Opening (mm)",
+    "mouth_opening_fingers": "Mouth Opening (fingers)",
     "smd": "Sternomental Distance (cm)",
     "neck_movement": "Neck Movement (degrees)",
     "neck_movement_category": "Neck Movement Category",
